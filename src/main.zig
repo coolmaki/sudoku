@@ -43,6 +43,7 @@ pub fn main(init: std.process.Init) !void {
     var state = UiState{
         .origin = .{ .row = 0, .col = 0 },
         .cursor = .{ .row = 0, .col = 0 },
+        .selected = board.cells[0],
     };
 
     while (true) {
@@ -51,6 +52,7 @@ pub fn main(init: std.process.Init) !void {
         state.origin.col = size.width / 2 - assets.grid_cols / 2;
 
         if (has_update) {
+            state.selected = board.cell(state.cursor.row, state.cursor.col).*;
             try terminal.clear();
             try terminal.setbg(palette.background);
             try terminal.setfg(palette.border);
@@ -152,7 +154,7 @@ const GamePalette = struct {
     note: TerminalColor,
     conflict: TerminalColor,
     cursor: TerminalColor,
-    match: CellColors, // same digit as cursor
+    match: TerminalColor, // same digit as cursor
 };
 
 fn convertPalette(p: *const ColorPalette) GamePalette {
@@ -164,10 +166,7 @@ fn convertPalette(p: *const ColorPalette) GamePalette {
         .note = .{ .rgb = p.foreground },
         .conflict = .{ .rgb = p.ansi_9 },
         .cursor = .{ .rgb = p.ansi_3 },
-        .match = .{
-            .bg = .{ .rgb = p.selection_background },
-            .fg = .{ .rgb = p.selected_text },
-        },
+        .match = .{ .rgb = p.ansi_2 },
     };
 }
 
@@ -181,6 +180,7 @@ const Position = struct {
 const UiState = struct {
     origin: Position,
     cursor: Position,
+    selected: Cell,
 };
 
 fn gptotp(state: UiState, p: Position) Position {
@@ -192,11 +192,24 @@ fn gptotp(state: UiState, p: Position) Position {
 
 fn getCellColors(state: UiState, cell: Cell, gp: Position) CellColors {
     const is_selected = state.cursor.row == gp.row and state.cursor.col == gp.col;
-
-    return CellColors{
+    var c = CellColors{
         .bg = palette.background,
-        .fg = if (is_selected) palette.cursor else if (cell.is_fixed) palette.fixed else if (cell.value > 0) palette.value else palette.note,
+        .fg = palette.value,
     };
+
+    if (is_selected) {
+        c.fg = palette.cursor;
+    } else if (state.selected.value == cell.value) {
+        c.fg = palette.match;
+    } else if (cell.is_fixed) {
+        c.fg = palette.fixed;
+    } else if (cell.value > 0) {
+        c.fg = palette.value;
+    } else {
+        c.fg = palette.note;
+    }
+
+    return c;
 }
 
 fn drawCell(terminal: *Terminal, state: UiState, cell: Cell, gp: Position) !void {
