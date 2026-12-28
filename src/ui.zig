@@ -3,6 +3,9 @@ const Allocator = std.mem.Allocator;
 const linux = std.os.linux;
 const meta = std.meta;
 
+const types = @import("types.zig");
+const Color = types.Color;
+
 const initial_buffer_capacity: usize = 1024;
 const csi = "\x1b[";
 const cursor_position_final = "H";
@@ -93,13 +96,13 @@ const Size = struct {
 //  Colors
 // ------------------------------------------------------------
 
-const ColorLayer = struct {
+const TerminalColorLayer = struct {
     extended: u8,
     default: u8,
 };
 
-const fg_layer = ColorLayer{ .extended = 38, .default = 39 };
-const bg_layer = ColorLayer{ .extended = 48, .default = 49 };
+const fg_layer = TerminalColorLayer{ .extended = 38, .default = 39 };
+const bg_layer = TerminalColorLayer{ .extended = 48, .default = 49 };
 
 const sgr_palette_mode = "5"; // followed by palette index
 const sgr_rgb_mode = "2"; // followed by r;g;b
@@ -109,11 +112,11 @@ const sgr_palette_color_format = csi ++ "{d};" ++ sgr_palette_mode ++ ";{d}m";
 const sgr_rgb_color_format = csi ++ "{d};" ++ sgr_rgb_mode ++ ";{d};{d};{d}m";
 const sgr_reset_all = csi ++ "0m";
 
-pub const Color = union(enum) {
+pub const TerminalColor = union(enum) {
     default,
     /// 0-7 standard, 8-15 bright, 16-255 extended palette.
     palette: u8,
-    rgb: struct { r: u8, g: u8, b: u8 },
+    rgb: Color,
 };
 
 // ------------------------------------------------------------
@@ -198,11 +201,11 @@ pub const Terminal = struct {
         try self.flush();
     }
 
-    pub fn setfg(terminal: *Terminal, color: Color) !void {
+    pub fn setfg(terminal: *Terminal, color: TerminalColor) !void {
         try terminal.setColor(fg_layer, color);
     }
 
-    pub fn setbg(terminal: *Terminal, color: Color) !void {
+    pub fn setbg(terminal: *Terminal, color: TerminalColor) !void {
         try terminal.setColor(bg_layer, color);
     }
 
@@ -210,7 +213,7 @@ pub const Terminal = struct {
         try terminal.write(sgr_reset_all);
     }
 
-    fn setColor(terminal: *Terminal, layer: ColorLayer, color: Color) !void {
+    fn setColor(terminal: *Terminal, layer: TerminalColorLayer, color: TerminalColor) !void {
         switch (color) {
             .default => try terminal.fmtWrite(sgr_default_color_format, .{layer.default}),
             .palette => |i| try terminal.fmtWrite(sgr_palette_color_format, .{ layer.extended, i }),

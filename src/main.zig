@@ -6,8 +6,13 @@ const Board = core.Board;
 const Cell = core.Cell;
 const Difficulty = core.Difficulty;
 
+const theme = @import("theme.zig");
+const ColorPalette = theme.ColorPalette;
+const Theme = theme.Theme;
+const getThemePalette = theme.getThemePalette;
+
 const ui = @import("ui.zig");
-const Color = ui.Color;
+const TerminalColor = ui.TerminalColor;
 const Key = ui.Key;
 const Terminal = ui.Terminal;
 
@@ -105,46 +110,38 @@ fn drawLoading(io: Io, terminal: *Terminal, is_loading: *bool) !void {
     }
 }
 
-const BoxPalette = struct {
-    dark: Color,
-    light: Color,
+const CellColors = struct { bg: TerminalColor, fg: TerminalColor };
+const BoxColors = struct { dark: TerminalColor, light: TerminalColor };
+
+const GamePalette = struct {
+    even_box: BoxColors,
+    odd_box: BoxColors,
+    fixed: TerminalColor,
+    value: TerminalColor,
+    note: TerminalColor,
+    conflict: TerminalColor,
+    cursor: CellColors,
+    match: CellColors, // same digit as cursor
 };
 
-const BoardPalette = struct {
-    value: Color,
-    cursor: CellColor,
-    even_box: BoxPalette,
-    odd_box: BoxPalette,
-};
-
-const CellColor = struct {
-    bg: Color,
-    fg: Color,
-};
-
-fn hex(s: []const u8) Color {
-    return Color{ .rgb = .{
-        .r = std.fmt.parseInt(u8, s[0..2], 16) catch @compileError("invalid hex string"),
-        .g = std.fmt.parseInt(u8, s[2..4], 16) catch @compileError("invalid hex string"),
-        .b = std.fmt.parseInt(u8, s[4..6], 16) catch @compileError("invalid hex string"),
+fn convertPalette(p: *const ColorPalette) GamePalette {
+    const bg = p.background;
+    return GamePalette{ .even_box = .{
+        .dark = TerminalColor{ .rgb = theme.mix(bg, p.foreground, 8) },
+        .light = TerminalColor{ .rgb = theme.mix(bg, p.foreground, 15) },
+    }, .odd_box = .{
+        .dark = TerminalColor{ .rgb = theme.mix(bg, p.ansi_4, 18) },
+        .light = TerminalColor{ .rgb = theme.mix(bg, p.foreground, 27) },
+    }, .fixed = TerminalColor{ .rgb = p.bold }, .value = TerminalColor{ .rgb = p.ansi_12 }, .note = TerminalColor{ .rgb = p.foreground }, .conflict = TerminalColor{ .rgb = p.ansi_9 }, .cursor = .{
+        .bg = TerminalColor{ .rgb = p.ansi_3 },
+        .fg = TerminalColor{ .rgb = bg },
+    }, .match = .{
+        .bg = TerminalColor{ .rgb = p.selection_background },
+        .fg = TerminalColor{ .rgb = p.selected_text },
     } };
 }
 
-const palette = BoardPalette{
-    .value = hex("7DCFFF"),
-    .cursor = .{
-        .bg = hex("E0AF68"),
-        .fg = hex("1A1B26"),
-    },
-    .even_box = .{
-        .dark = hex("1F2335"),
-        .light = hex("2C324A"),
-    },
-    .odd_box = .{
-        .dark = hex("3A2D4F"),
-        .light = hex("47385F"),
-    },
-};
+const palette = convertPalette(getThemePalette(.github_dark));
 
 fn drawCell(terminal: *Terminal, row: u16, col: u16, value: u4, crow: u16, ccol: u16) !void {
     const isCursor = row == crow and col == ccol;
@@ -189,8 +186,8 @@ fn drawBoard(terminal: *Terminal, board: *Board, crow: u16, ccol: u16) !void {
     try terminal.flush();
 }
 
-const cell_rows = 4;
-const cell_cols = 9;
+const cell_rows = 3;
+const cell_cols = 7;
 
 fn drawDigit(terminal: *Terminal, digit: Digit, row: u16, col: u16) !void {
     for (0..Digit.rows) |i| {
