@@ -11,13 +11,12 @@ const ColorPalette = theme.ColorPalette;
 const Theme = theme.Theme;
 const getThemePalette = theme.getThemePalette;
 
+const assets = @import("assets.zig");
+
 const ui = @import("ui.zig");
 const TerminalColor = ui.TerminalColor;
 const Key = ui.Key;
 const Terminal = ui.Terminal;
-
-var row_offset: u16 = 0;
-var col_offset: u16 = 0;
 
 pub fn main(init: std.process.Init) !void {
     const io = init.io;
@@ -39,17 +38,50 @@ pub fn main(init: std.process.Init) !void {
     try terminal.writeAll("DONE!");
 
     var input: [32]u8 = undefined;
-    var crow: u16 = 0;
-    var ccol: u16 = 0;
     var has_update = true;
+
+    var state = UiState{
+        .origin = .{ .row = 0, .col = 0 },
+        .cursor = .{ .row = 0, .col = 0 },
+    };
 
     while (true) {
         const size = try terminal.getSize();
-        row_offset = size.height / 2 - cell_rows * (9 / 2);
-        col_offset = size.width / 2 - cell_cols * (9 / 2);
+        state.origin.row = size.height / 2 - assets.grid_rows / 2;
+        state.origin.col = size.width / 2 - assets.grid_cols / 2;
 
         if (has_update) {
-            try drawBoard(&terminal, &board, crow, ccol);
+            try terminal.clear();
+            try terminal.setbg(palette.background);
+            try terminal.setfg(palette.border);
+            for (0..assets.grid.len) |i| {
+                try terminal.move(state.origin.row + @as(u16, @intCast(i)), state.origin.col);
+                const string = assets.grid[i];
+                try terminal.write(string);
+            }
+
+            for (0..9) |i| {
+                for (0..9) |j| {
+                    const row: u16 = @intCast(i);
+                    const col: u16 = @intCast(j);
+                    const cell = board.cell(row, col);
+                    try drawCell(&terminal, state, cell.*, .{ .row = row, .col = col });
+                }
+            }
+
+            try terminal.setbg(palette.background);
+            try terminal.setfg(palette.cursor);
+            const cp = gptotp(state, state.cursor);
+            try terminal.move(cp.row, cp.col);
+            try terminal.write("╭");
+            try terminal.move(cp.row, cp.col + 6);
+            try terminal.write("╮");
+            try terminal.move(cp.row + 2, cp.col);
+            try terminal.write("╰");
+            try terminal.move(cp.row + 2, cp.col + 6);
+            try terminal.write("╯");
+
+            try terminal.flush();
             has_update = false;
         }
 
@@ -60,21 +92,21 @@ pub fn main(init: std.process.Init) !void {
 
         const exit = Key.ctrl_c.eql(b) or Key.q.eql(b);
         if (exit) break;
-        if (isKey(b, .{ Key.h, Key.left }) and ccol > 0) {
-            ccol -= 1;
+        if (isKey(b, .{ Key.h, Key.left }) and state.cursor.col > 0) {
+            state.cursor.col -= 1;
             has_update = true;
-        } else if (isKey(b, .{ Key.j, Key.down }) and crow < 8) {
-            crow += 1;
+        } else if (isKey(b, .{ Key.j, Key.down }) and state.cursor.row < 8) {
+            state.cursor.row += 1;
             has_update = true;
-        } else if (isKey(b, .{ Key.k, Key.up }) and crow > 0) {
-            crow -= 1;
+        } else if (isKey(b, .{ Key.k, Key.up }) and state.cursor.row > 0) {
+            state.cursor.row -= 1;
             has_update = true;
-        } else if (isKey(b, .{ Key.l, Key.right }) and ccol < 8) {
-            ccol += 1;
+        } else if (isKey(b, .{ Key.l, Key.right }) and state.cursor.col < 8) {
+            state.cursor.col += 1;
             has_update = true;
         } else if (isKey(b, .{ Key.n1, Key.n2, Key.n3, Key.n4, Key.n5, Key.n6, Key.n7, Key.n8, Key.n9 })) {
             const n = try std.fmt.parseInt(u4, b, 10);
-            var cell = board.cell(crow, ccol);
+            var cell = board.cell(state.cursor.row, state.cursor.col);
             if (!cell.is_fixed) {
                 cell.value = n;
                 has_update = true;
@@ -111,134 +143,103 @@ fn drawLoading(io: Io, terminal: *Terminal, is_loading: *bool) !void {
 }
 
 const CellColors = struct { bg: TerminalColor, fg: TerminalColor };
-const BoxColors = struct { dark: TerminalColor, light: TerminalColor };
 
 const GamePalette = struct {
-    even_box: BoxColors,
-    odd_box: BoxColors,
+    background: TerminalColor,
+    border: TerminalColor,
     fixed: TerminalColor,
     value: TerminalColor,
     note: TerminalColor,
     conflict: TerminalColor,
-    cursor: CellColors,
+    cursor: TerminalColor,
     match: CellColors, // same digit as cursor
 };
 
 fn convertPalette(p: *const ColorPalette) GamePalette {
-    const bg = p.background;
-    return GamePalette{ .even_box = .{
-        .dark = TerminalColor{ .rgb = theme.mix(bg, p.foreground, 8) },
-        .light = TerminalColor{ .rgb = theme.mix(bg, p.foreground, 15) },
-    }, .odd_box = .{
-        .dark = TerminalColor{ .rgb = theme.mix(bg, p.ansi_4, 18) },
-        .light = TerminalColor{ .rgb = theme.mix(bg, p.foreground, 27) },
-    }, .fixed = TerminalColor{ .rgb = p.bold }, .value = TerminalColor{ .rgb = p.ansi_12 }, .note = TerminalColor{ .rgb = p.foreground }, .conflict = TerminalColor{ .rgb = p.ansi_9 }, .cursor = .{
-        .bg = TerminalColor{ .rgb = p.ansi_3 },
-        .fg = TerminalColor{ .rgb = bg },
-    }, .match = .{
-        .bg = TerminalColor{ .rgb = p.selection_background },
-        .fg = TerminalColor{ .rgb = p.selected_text },
-    } };
+    return GamePalette{
+        .background = .{ .rgb = p.background },
+        .border = .{ .rgb = theme.mix(p.background, p.foreground, 45) },
+        .fixed = .{ .rgb = p.bold },
+        .value = .{ .rgb = p.ansi_12 },
+        .note = .{ .rgb = p.foreground },
+        .conflict = .{ .rgb = p.ansi_9 },
+        .cursor = .{ .rgb = p.ansi_3 },
+        .match = .{
+            .bg = .{ .rgb = p.selection_background },
+            .fg = .{ .rgb = p.selected_text },
+        },
+    };
 }
 
 const palette = convertPalette(getThemePalette(.github_dark));
 
-fn drawCell(terminal: *Terminal, row: u16, col: u16, value: u4, crow: u16, ccol: u16) !void {
-    const isCursor = row == crow and col == ccol;
-    const isEvenBox = row / 3 % 2 == col / 3 % 2;
-    const isEvenCell = row % 2 == col % 2;
-    const c = if (isEvenBox) palette.even_box else palette.odd_box;
+const Position = struct {
+    row: u16,
+    col: u16,
+};
 
-    const fg = if (isCursor) palette.cursor.fg else palette.value;
-    const bg = if (isCursor) palette.cursor.bg else if (isEvenCell) c.light else c.dark;
+const UiState = struct {
+    origin: Position,
+    cursor: Position,
+};
 
-    try terminal.setfg(fg);
-    try terminal.setbg(bg);
+fn gptotp(state: UiState, p: Position) Position {
+    return Position{
+        .row = state.origin.row + assets.cell_border + p.row * (assets.cell_rows + assets.cell_border),
+        .col = 1 + state.origin.col + assets.cell_border + p.col * (assets.cell_cols + assets.cell_border),
+    };
+}
 
-    const d = switch (value) {
-        1 => Digit.d1,
-        2 => Digit.d2,
-        3 => Digit.d3,
-        4 => Digit.d4,
-        5 => Digit.d5,
-        6 => Digit.d6,
-        7 => Digit.d7,
-        8 => Digit.d8,
-        9 => Digit.d9,
-        else => Digit.none,
+fn getCellColors(state: UiState, cell: Cell, gp: Position) CellColors {
+    const is_selected = state.cursor.row == gp.row and state.cursor.col == gp.col;
+
+    return CellColors{
+        .bg = palette.background,
+        .fg = if (is_selected) palette.cursor else if (cell.is_fixed) palette.fixed else if (cell.value > 0) palette.value else palette.note,
+    };
+}
+
+fn drawCell(terminal: *Terminal, state: UiState, cell: Cell, gp: Position) !void {
+    const colors = getCellColors(state, cell, gp);
+    try terminal.setbg(colors.bg);
+    try terminal.setfg(colors.fg);
+
+    if (cell.value == 0) {
+        try drawNotes(terminal, state, cell.notes, gp);
+    }
+
+    const digit = switch (cell.value) {
+        1 => &assets.one,
+        2 => &assets.two,
+        3 => &assets.three,
+        4 => &assets.four,
+        5 => &assets.five,
+        6 => &assets.six,
+        7 => &assets.seven,
+        8 => &assets.eight,
+        9 => &assets.nine,
+        else => &assets.empty,
     };
 
-    try drawDigit(terminal, d, row, col);
+    try drawDigit(terminal, state, digit, gp);
 }
 
-fn drawBoard(terminal: *Terminal, board: *Board, crow: u16, ccol: u16) !void {
-    try terminal.clear();
+fn drawDigit(terminal: *Terminal, state: UiState, digit: *const assets.Digit, gp: Position) !void {
+    const tp = gptotp(state, gp);
+    for (0..digit.len) |i| {
+        const string = digit[i];
+        try terminal.move(tp.row + @as(u16, @intCast(i)), tp.col);
+        try terminal.write(string);
+    }
+}
 
+fn drawNotes(terminal: *Terminal, state: UiState, notes: u9, gp: Position) !void {
+    const tp = gptotp(state, gp);
     for (0..9) |i| {
-        for (0..9) |j| {
-            const row: u16 = @intCast(i);
-            const col: u16 = @intCast(j);
-            const cell = board.cell(row, col);
-            try drawCell(terminal, row, col, cell.value, crow, ccol);
-        }
-    }
-
-    try terminal.flush();
-}
-
-const cell_rows = 3;
-const cell_cols = 7;
-
-fn drawDigit(terminal: *Terminal, digit: Digit, row: u16, col: u16) !void {
-    for (0..Digit.rows) |i| {
-        const trow = row * cell_rows + @as(u16, @intCast(i)) + row_offset;
-        const tcol = col * cell_cols + col_offset;
-        try terminal.move(trow, tcol);
-        const line = digit.getRow(i * 2);
-        for (line) |code| {
-            const glyph = switch (code) {
-                '#' => "█",
-                '^' => "▀",
-                '_' => "▄",
-                else => " ",
-            };
-
-            try terminal.write(glyph);
-        }
+        if (notes >> @as(u4, @intCast(i)) & 1 != 1) continue;
+        const row_offset = @as(u16, @intCast(i)) / 3;
+        const col_offset = @as(u16, @intCast(i)) % 3;
+        try terminal.move(tp.row + row_offset, tp.col + col_offset);
+        try terminal.fmtWrite("{d}", .{i + 1});
     }
 }
-
-const Digit = struct {
-    pub const rows = 4;
-    const cols = 9;
-    const E = 0b000000000;
-    const F = 0b011111110;
-    const L = 0b011000000;
-    const R = 0b000000110;
-    const B = L | R;
-
-    value: [8]u9,
-
-    pub const none = Digit{ .value = .{ E, E, E, E, E, E, E, E } };
-    pub const d1 = Digit{ .value = .{ E, E, 0b000111000, 0b000011000, 0b000011000, 0b000011000, 0b000011000, 0b000111100 } };
-    pub const d2 = Digit{ .value = .{ E, E, F, R, F, L, L, F } };
-    pub const d3 = Digit{ .value = .{ E, E, F, R, F, R, R, F } };
-    pub const d4 = Digit{ .value = .{ E, E, B, B, F, R, R, R } };
-    pub const d5 = Digit{ .value = .{ E, E, F, L, F, R, R, F } };
-    pub const d6 = Digit{ .value = .{ E, E, F, L, F, B, B, F } };
-    pub const d7 = Digit{ .value = .{ E, E, F, R, R, R, R, R } };
-    pub const d8 = Digit{ .value = .{ E, E, F, B, F, B, B, F } };
-    pub const d9 = Digit{ .value = .{ E, E, F, B, F, R, R, F } };
-
-    pub fn getRow(d: Digit, row: usize) [9]u8 {
-        var drow: [9]u8 = undefined;
-        for (0..cols) |i| {
-            const top = (d.value[row] >> @as(u4, @intCast(i))) & 1 == 1;
-            const bot = (d.value[row + 1] >> @as(u4, @intCast(i))) & 1 == 1;
-            const c: u8 = if (top and bot) '#' else if (top) '^' else if (bot) '_' else ' ';
-            drow[cols - 1 - i] = c;
-        }
-
-        return drow;
-    }
-};
