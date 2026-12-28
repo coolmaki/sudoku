@@ -46,6 +46,8 @@ pub fn main(init: std.process.Init) !void {
         .selected = board.cells[0],
     };
 
+    var notes_enabled = false;
+
     while (true) {
         const size = try terminal.getSize();
         state.origin.row = size.height / 2 - assets.grid_rows / 2;
@@ -106,11 +108,34 @@ pub fn main(init: std.process.Init) !void {
         } else if (isKey(b, .{ Key.l, Key.right }) and state.cursor.col < 8) {
             state.cursor.col += 1;
             has_update = true;
+        } else if (isKey(b, .{Key.n})) {
+            notes_enabled = !notes_enabled;
+        } else if (isKey(b, .{Key.d})) {
+            var cell = board.cell(state.cursor.row, state.cursor.col);
+            if (!cell.is_fixed) {
+                cell.value = 0;
+                cell.notes = 0;
+            }
+            has_update = true;
         } else if (isKey(b, .{ Key.n1, Key.n2, Key.n3, Key.n4, Key.n5, Key.n6, Key.n7, Key.n8, Key.n9 })) {
             const n = try std.fmt.parseInt(u4, b, 10);
             var cell = board.cell(state.cursor.row, state.cursor.col);
             if (!cell.is_fixed) {
-                cell.value = n;
+                const note: u9 = @as(u9, 1) << (n - 1);
+                if (notes_enabled) {
+                    cell.value = 0;
+                    cell.notes ^= note;
+                } else {
+                    cell.value = n;
+                    cell.notes = 0;
+                    for (0..9) |i_raw| {
+                        const i: u16 = @intCast(i_raw);
+                        const row_match = board.cell(state.cursor.row, i);
+                        if (i != state.cursor.col and row_match.notes > 0) row_match.notes &= ~note;
+                        const col_match = board.cell(i, state.cursor.col);
+                        if (i != state.cursor.row and col_match.notes > 0) col_match.notes &= ~note;
+                    }
+                }
                 has_update = true;
             }
         }
@@ -219,6 +244,7 @@ fn drawCell(terminal: *Terminal, state: UiState, cell: Cell, gp: Position) !void
 
     if (cell.value == 0) {
         try drawNotes(terminal, state, cell.notes, gp);
+        return;
     }
 
     const digit = switch (cell.value) {
@@ -248,11 +274,16 @@ fn drawDigit(terminal: *Terminal, state: UiState, digit: *const assets.Digit, gp
 
 fn drawNotes(terminal: *Terminal, state: UiState, notes: u9, gp: Position) !void {
     const tp = gptotp(state, gp);
+    const is_selected = state.cursor.row == gp.row and state.cursor.col == gp.col;
+
     for (0..9) |i| {
-        if (notes >> @as(u4, @intCast(i)) & 1 != 1) continue;
+        if ((notes >> @as(u4, @intCast(i))) & 1 != 1) continue;
         const row_offset = @as(u16, @intCast(i)) / 3;
-        const col_offset = @as(u16, @intCast(i)) % 3;
+        const col_offset = 1 + @as(u16, @intCast(i)) % 3 * 2;
+        const value: u4 = @intCast(i + 1);
+        const fg = if (is_selected) palette.cursor else if (value == state.selected.value) palette.match else palette.note;
+        try terminal.setfg(fg);
         try terminal.move(tp.row + row_offset, tp.col + col_offset);
-        try terminal.fmtWrite("{d}", .{i + 1});
+        try terminal.fmtWrite("{d}", .{value});
     }
 }
