@@ -1,154 +1,305 @@
 const std = @import("std");
+const Allocator = std.mem.Allocator;
 const Random = std.Random;
 
+// ------------------------------------------------------------
+// types
+// ------------------------------------------------------------
+
+pub const Value = u4;
+pub const Row = u16;
+pub const Col = u16;
+pub const ValuesMask = u9;
+pub const CellsMask = u81;
+pub const CellGridPosition = struct { row: u16, col: u16 };
+pub const CellPosition = union(enum) { i: usize, grid: CellGridPosition };
+
+pub const SetFixedEvent = struct { value: Value, position: CellPosition };
+pub const ClearFixedEvent = struct { position: CellPosition };
+pub const SetValueEvent = struct { value: Value, position: CellPosition };
+pub const ClearValueEvent = struct { position: CellPosition };
+pub const ToggleNoteEvent = struct { value: Value, position: CellPosition };
+
+pub const Event = union(enum) {
+    set_fixed: SetFixedEvent,
+    clear_fixed: ClearFixedEvent,
+    set_value: SetValueEvent,
+    clear_value: ClearValueEvent,
+    toggle_note: ToggleNoteEvent,
+};
+
 pub const Difficulty = enum(usize) {
-    easy = 54,
-    medium = 63,
-    hard = 72,
+    easy = 45,
+    medium = 60,
+    hard = 70,
 };
 
-pub const GameError = error{
-    InvalidValue,
+pub const Cell = union(enum) {
+    fixed: Value,
+    empty,
+    value: Value,
+    notes: ValuesMask,
 };
 
-pub const Cell = packed struct(u16) {
-    notes: u9 = 0,
-    value: u4 = 0,
-    is_fixed: bool = true,
-    _pad: u2 = 0,
+// ------------------------------------------------------------
+// state
+// ------------------------------------------------------------
+
+const Units = struct {
+    rows: [9]CellsMask,
+    cols: [9]CellsMask,
+    boxes: [9]CellsMask,
 };
 
-const FillCheckCell = u9;
+pub const units = block: {
+    var u = Units{
+        .rows = @splat(0),
+        .cols = @splat(0),
+        .boxes = @splat(0),
+    };
 
-const FillChecker = struct {
-    boxes: [boxes]FillCheckCell,
-    rows: [board_size]FillCheckCell,
-    cols: [board_size]FillCheckCell,
+    for (0..81) |i| {
+        const m = @as(CellsMask, 1) << i;
+        u.rows[i / 9] |= m;
+        u.cols[i % 9] |= m;
+        u.boxes[(i / 27 * 3 + (i % 9) / 3)] |= m;
+    }
 
-    pub fn init() FillChecker {
-        return FillChecker{
-            .boxes = @splat(0),
-            .rows = @splat(0),
-            .cols = @splat(0),
+    break :block u;
+};
+
+pub const State = struct {
+    allocator: Allocator,
+    history: std.ArrayList(Event),
+    data: [81]Cell,
+    values: [9]CellsMask,
+    conflicts: CellsMask,
+    solved: u9,
+
+    pub fn init(allocator: Allocator) State {
+        return State{
+            .allocator = allocator,
+            .history = .empty,
+            .data = @splat(.empty),
+            .values = @splat(0),
+            .conflicts = 0,
+            .solved = 0,
         };
     }
 
-    pub fn set(checker: *FillChecker, row: u16, col: u16, value: u4) void {
-        const flag = vtof(value);
-        const box = rctobi(row, col);
-        checker.boxes[box] |= flag;
-        checker.rows[row] |= flag;
-        checker.cols[col] |= flag;
+    pub fn deinit(state: *State) void {
+        state.history.deinit(state.allocator);
+        state.* = undefined;
     }
 
-    pub fn unset(checker: *FillChecker, row: u16, col: u16, value: u4) void {
-        const flag = vtof(value);
-        const box = rctobi(row, col);
-        checker.boxes[box] &= ~flag;
-        checker.rows[row] &= ~flag;
-        checker.cols[col] &= ~flag;
+    pub fn apply(state: *State, e: Event) void {
+        switch (e) {
+            .set_fixed => |ev| setFixed(state, ev),
+            .clear_fixed => |ev| clearFixed(state, ev),
+            .set_value => |ev| setValue(state, ev),
+            .clear_value => |ev| clearValue(state, ev),
+            .toggle_note => |ev| toggleNote(state, ev),
+        }
+
+        // ------------------------------------------------------------
+        // calculate state
+        // ------------------------------------------------------------
+
+        var conflicts: CellsMask = 0;
+        var solved: ValuesMask = 0;
+
+        for (state.values, 0..) |value_mask, i| {
+            if (@popCount(value_mask) == 9) solved |= (@as(u9, 1) << @as(u4, @intCast(i)));
+            for (units.rows ++ units.cols ++ units.boxes) |unit| {
+                const m = unit & value_mask;
+                if (@popCount(m) > 1) conflicts |= m;
+            }
+        }
+
+        state.conflicts = conflicts;
+        state.solved = solved;
     }
 
-    pub fn check(checker: *FillChecker, row: u16, col: u16, value: u4) bool {
-        const flag = vtof(value);
-        const box = rctobi(row, col);
-        const is_occupied =
-            checker.boxes[box] & flag == flag or
-            checker.rows[row] & flag == flag or
-            checker.cols[col] & flag == flag;
-        return is_occupied;
+    pub fn getCell(state: *State, position: CellGridPosition) Cell {
+        const i = getCellIndex(.{ .grid = position });
+        return state.data[i];
+    }
+
+    pub fn hasConflict(state: *State, value: u4, gp: CellGridPosition) bool {
+        if (value == 0) return false;
+        const peers = peersOf(.{ .grid = gp });
+        return peers & state.values[value - 1] & peers != 0;
     }
 };
 
-const max_value = 9;
-const box_size = 3;
-const box_cells = box_size * box_size;
-const boxes_per_side = 3;
-const boxes = boxes_per_side * boxes_per_side;
-const board_size = box_size * boxes_per_side;
+fn setFixed(state: *State, e: SetFixedEvent) void {
+    const i = getCellIndex(e.position);
+    const cell = state.data[i];
 
-/// Convert row + column to index.
-fn rctoi(row: u16, col: u16) usize {
-    return row * board_size + col;
+    const mask = bit(i);
+    state.data[i] = .{ .fixed = e.value };
+    state.values[e.value - 1] |= mask;
+
+    const value = switch (cell) {
+        .fixed => |value| value,
+        else => 0,
+    };
+
+    if (value > 0) state.values[value - 1] &= ~mask;
 }
 
-/// Convert index to row + column.
-fn itorc(i: usize) struct { row: u16, col: u16 } {
-    return .{
-        .row = @intCast(i / board_size),
-        .col = @intCast(i % board_size),
+fn clearFixed(state: *State, e: ClearFixedEvent) void {
+    const i = getCellIndex(e.position);
+    const cell = state.data[i];
+    const value = switch (cell) {
+        .fixed => |value| value,
+        else => 0,
+    };
+
+    if (value == 0) return;
+
+    const mask = bit(i);
+    state.data[i] = .empty;
+    state.values[value - 1] &= ~mask;
+}
+
+fn setValue(state: *State, e: SetValueEvent) void {
+    const i = getCellIndex(e.position);
+    const cell = state.data[i];
+
+    const mask = bit(i);
+    state.data[i] = .{ .value = e.value };
+    state.values[e.value - 1] |= mask;
+
+    const value = switch (cell) {
+        .value => |value| value,
+        else => 0,
+    };
+
+    if (value > 0) state.values[value - 1] &= ~mask;
+}
+
+fn clearValue(state: *State, e: ClearValueEvent) void {
+    const i = getCellIndex(e.position);
+    const cell = state.data[i];
+    const value = switch (cell) {
+        .value => |value| value,
+        else => 0,
+    };
+
+    if (value == 0) return;
+
+    const mask = bit(i);
+    state.data[i] = .empty;
+    state.values[value - 1] &= ~mask;
+}
+
+fn toggleNote(state: *State, e: ToggleNoteEvent) void {
+    const i = getCellIndex(e.position);
+    const cell = state.data[i];
+    const value: u9 = @as(u9, 1) << (e.value - 1);
+    switch (cell) {
+        .fixed => {},
+        .empty => state.data[i] = .{ .notes = value },
+        .value => state.data[i] = .{ .notes = value },
+        .notes => |notes| state.data[i] = .{ .notes = notes ^ value },
+    }
+}
+
+// ------------------------------------------------------------
+// functions
+// ------------------------------------------------------------
+
+fn getCellIndex(position: CellPosition) usize {
+    return switch (position) {
+        .i => |i| i,
+        .grid => |grid| @ctz(units.rows[grid.row] & units.cols[grid.col]),
     };
 }
 
-/// Convert row + column to box index.
-fn rctobi(row: u16, col: u16) usize {
-    return row / box_size * boxes_per_side + col / box_size;
+fn bit(i: usize) CellsMask {
+    return @as(CellsMask, 1) << @as(u7, @intCast(i));
 }
 
-/// Convert a value to its bit flag.
-fn vtof(value: u4) u9 {
-    return @as(u9, 1) << (value - 1);
+fn peersOf(position: CellPosition) CellsMask {
+    const i = switch (position) {
+        .i => |value| value,
+        .grid => |value| value.row * 9 + value.col,
+    };
+
+    const grid = switch (position) {
+        .i => |value| CellGridPosition{
+            .row = @as(u16, @intCast(value)) / 9,
+            .col = @as(u16, @intCast(value)) % 9,
+        },
+        .grid => |value| value,
+    };
+
+    const box = (grid.row / 3) * 3 + grid.col / 3;
+
+    const mask = bit(i);
+    const r = units.rows[grid.row];
+    const c = units.cols[grid.col];
+    const b = units.boxes[box];
+    return (r | c | b) & ~mask;
 }
 
-pub const Board = struct {
-    cells: [board_size * board_size]Cell,
+// ------------------------------------------------------------
+// game generation
+// ------------------------------------------------------------
 
-    pub fn init() Board {
-        return Board{ .cells = @splat(.{}) };
-    }
-
-    pub fn cell(board: *Board, row: u16, col: u16) *Cell {
-        const i = rctoi(row, col);
-        return &board.cells[i];
-    }
-};
-
-pub fn generateGame(board: *Board, seed: u64, difficulty: Difficulty) void {
+pub fn generateGame(state: *State, seed: u64, difficulty: Difficulty) void {
     var rng = Random.DefaultPrng.init(seed);
     const random = rng.random();
-    var fill_checker = FillChecker.init();
-    const filled = fill(&random, &fill_checker, board, 0);
+    const filled = fill(&random, state, 0);
     std.debug.assert(filled);
-    clearCells(&random, board, difficulty);
+    clearCells(&random, state, difficulty);
 }
 
-const cell_values = [box_cells]u4{ 1, 2, 3, 4, 5, 6, 7, 8, 9 };
+const values_n: u4 = @clz((@as(ValuesMask, 0)));
+const cells_n: u7 = @clz(@as(CellsMask, 0));
+const cell_values = [values_n]Value{ 1, 2, 3, 4, 5, 6, 7, 8, 9 };
 
-fn fill(random: *const Random, fill_checker: *FillChecker, board: *Board, cell_index: usize) bool {
-    if (cell_index == board_size * board_size) return true;
+fn fill(random: *const Random, state: *State, i: usize) bool {
+    if (i == cells_n) return true;
 
-    var values: [box_cells]u4 = undefined;
+    var values: [values_n]Value = undefined;
     @memcpy(&values, &cell_values);
-    random.shuffle(u4, &values);
-
-    const c = itorc(cell_index);
+    random.shuffle(Value, &values);
 
     for (values) |value| {
-        if (fill_checker.check(c.row, c.col, value)) continue;
+        const exists = state.values[value - 1] & peersOf(.{ .i = i }) > 0;
+        if (exists) continue;
 
-        board.cells[cell_index].value = value;
-        fill_checker.set(c.row, c.col, value);
+        const set_fixed = SetFixedEvent{ .value = value, .position = .{ .i = i } };
+        state.apply(.{ .set_fixed = set_fixed });
 
-        const next_filled = fill(random, fill_checker, board, cell_index + 1);
+        const next_filled = fill(random, state, i + 1);
         if (next_filled) return true;
 
-        fill_checker.unset(c.row, c.col, value);
+        const clear_fixed = ClearFixedEvent{ .position = .{ .i = i } };
+        state.apply(.{ .clear_fixed = clear_fixed });
     }
 
-    board.cells[cell_index].value = 0;
     return false;
 }
 
-fn clearCells(random: *const Random, board: *Board, difficulty: Difficulty) void {
+fn clearCells(random: *const Random, state: *State, difficulty: Difficulty) void {
     const max = @backingInt(difficulty);
     var cleared: usize = 0;
 
     while (cleared <= max) {
-        const i = random.uintLessThan(usize, board.cells.len);
-        const cell = &board.cells[i];
-        if (cell.value == 0) continue;
-        cell.value = 0;
-        cell.is_fixed = false;
+        const i = random.uintLessThan(usize, state.data.len);
+
+        const is_empty = switch (state.data[i]) {
+            .empty => true,
+            else => false,
+        };
+
+        if (is_empty) continue;
+
+        const clear_fixed = ClearFixedEvent{ .position = .{ .i = i } };
+        state.apply(.{ .clear_fixed = clear_fixed });
         cleared += 1;
     }
 }

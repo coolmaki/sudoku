@@ -2,8 +2,9 @@ const std = @import("std");
 const Io = std.Io;
 
 const core = @import("core.zig");
-const Board = core.Board;
+const GameState = core.State;
 const Cell = core.Cell;
+const GridPosition = core.CellGridPosition;
 const Difficulty = core.Difficulty;
 
 const theme = @import("theme.zig");
@@ -24,12 +25,14 @@ pub fn main(init: std.process.Init) !void {
     var terminal = try Terminal.init(init.gpa);
     defer terminal.deinit();
 
-    var board = Board.init();
+    var state = GameState.init(init.gpa);
+    defer state.deinit();
+
     var is_loading = true;
     var loading_task = io.async(drawLoading, .{ io, &terminal, &is_loading });
     defer loading_task.cancel(io) catch {};
 
-    core.generateGame(&board, 69, Difficulty.medium);
+    core.generateGame(&state, 69, Difficulty.medium);
 
     is_loading = false;
     try loading_task.await(io);
@@ -40,26 +43,27 @@ pub fn main(init: std.process.Init) !void {
     var input: [32]u8 = undefined;
     var has_update = true;
 
-    var state = UiState{
+    var ui_state = UiState{
         .origin = .{ .row = 0, .col = 0 },
         .cursor = .{ .row = 0, .col = 0 },
-        .selected = board.cells[0],
+        .selected = state.data[0],
     };
 
     var notes_enabled = false;
 
     while (true) {
         const size = try terminal.getSize();
-        state.origin.row = size.height / 2 - assets.grid_rows / 2;
-        state.origin.col = size.width / 2 - assets.grid_cols / 2;
+        ui_state.origin.row = size.height / 2 - assets.grid_rows / 2;
+        ui_state.origin.col = size.width / 2 - assets.grid_cols / 2;
 
         if (has_update) {
-            state.selected = board.cell(state.cursor.row, state.cursor.col).*;
+            const cursor = GridPosition{ .row = ui_state.cursor.row, .col = ui_state.cursor.col };
+            ui_state.selected = state.getCell(cursor);
             try terminal.clear();
             try terminal.setbg(palette.background);
             try terminal.setfg(palette.border);
             for (0..assets.grid.len) |i| {
-                try terminal.move(state.origin.row + @as(u16, @intCast(i)), state.origin.col);
+                try terminal.move(ui_state.origin.row + @as(u16, @intCast(i)), ui_state.origin.col);
                 const string = assets.grid[i];
                 try terminal.write(string);
             }
@@ -68,22 +72,13 @@ pub fn main(init: std.process.Init) !void {
                 for (0..9) |j| {
                     const row: u16 = @intCast(i);
                     const col: u16 = @intCast(j);
-                    const cell = board.cell(row, col);
-                    try drawCell(&terminal, state, cell.*, .{ .row = row, .col = col });
+                    const gp = GridPosition{ .row = row, .col = col };
+                    const cell = state.getCell(gp);
+                    try drawCell(&terminal, ui_state, &state, cell, gp);
                 }
             }
 
-            try terminal.setbg(palette.background);
-            try terminal.setfg(palette.cursor);
-            const cp = gptotp(state, state.cursor);
-            try terminal.move(cp.row, cp.col);
-            try terminal.write("╭");
-            try terminal.move(cp.row, cp.col + 6);
-            try terminal.write("╮");
-            try terminal.move(cp.row + 2, cp.col);
-            try terminal.write("╰");
-            try terminal.move(cp.row + 2, cp.col + 6);
-            try terminal.write("╯");
+            try drawCursor(&terminal, ui_state);
 
             try terminal.flush();
             has_update = false;
@@ -96,48 +91,39 @@ pub fn main(init: std.process.Init) !void {
 
         const exit = Key.ctrl_c.eql(b) or Key.q.eql(b);
         if (exit) break;
-        if (isKey(b, .{ Key.h, Key.left }) and state.cursor.col > 0) {
-            state.cursor.col -= 1;
+        if (isKey(b, .{ Key.h, Key.left }) and ui_state.cursor.col > 0) {
+            ui_state.cursor.col -= 1;
             has_update = true;
-        } else if (isKey(b, .{ Key.j, Key.down }) and state.cursor.row < 8) {
-            state.cursor.row += 1;
+        } else if (isKey(b, .{ Key.j, Key.down }) and ui_state.cursor.row < 8) {
+            ui_state.cursor.row += 1;
             has_update = true;
-        } else if (isKey(b, .{ Key.k, Key.up }) and state.cursor.row > 0) {
-            state.cursor.row -= 1;
+        } else if (isKey(b, .{ Key.k, Key.up }) and ui_state.cursor.row > 0) {
+            ui_state.cursor.row -= 1;
             has_update = true;
-        } else if (isKey(b, .{ Key.l, Key.right }) and state.cursor.col < 8) {
-            state.cursor.col += 1;
+        } else if (isKey(b, .{ Key.l, Key.right }) and ui_state.cursor.col < 8) {
+            ui_state.cursor.col += 1;
             has_update = true;
         } else if (isKey(b, .{Key.n})) {
             notes_enabled = !notes_enabled;
         } else if (isKey(b, .{Key.d})) {
-            var cell = board.cell(state.cursor.row, state.cursor.col);
-            if (!cell.is_fixed) {
-                cell.value = 0;
-                cell.notes = 0;
-            }
+            const clear_value = core.ClearValueEvent{ .position = .{ .grid = ui_state.cursor } };
+            state.apply(.{ .clear_value = clear_value });
             has_update = true;
         } else if (isKey(b, .{ Key.n1, Key.n2, Key.n3, Key.n4, Key.n5, Key.n6, Key.n7, Key.n8, Key.n9 })) {
-            const n = try std.fmt.parseInt(u4, b, 10);
-            var cell = board.cell(state.cursor.row, state.cursor.col);
-            if (!cell.is_fixed) {
-                const note: u9 = @as(u9, 1) << (n - 1);
-                if (notes_enabled) {
-                    cell.value = 0;
-                    cell.notes ^= note;
-                } else {
-                    cell.value = n;
-                    cell.notes = 0;
-                    for (0..9) |i_raw| {
-                        const i: u16 = @intCast(i_raw);
-                        const row_match = board.cell(state.cursor.row, i);
-                        if (i != state.cursor.col and row_match.notes > 0) row_match.notes &= ~note;
-                        const col_match = board.cell(i, state.cursor.col);
-                        if (i != state.cursor.row and col_match.notes > 0) col_match.notes &= ~note;
-                    }
-                }
-                has_update = true;
+            const value = try std.fmt.parseInt(u4, b, 10);
+            const cell = state.getCell(ui_state.cursor);
+            const e = if (notes_enabled) set_value: {
+                break :set_value core.Event{ .set_value = .{ .value = value, .position = .{ .grid = ui_state.cursor } } };
+            } else toggle_note: {
+                break :toggle_note core.Event{ .toggle_note = .{ .value = value, .position = .{ .grid = ui_state.cursor } } };
+            };
+
+            switch (cell) {
+                .fixed => {},
+                else => state.apply(e),
             }
+
+            has_update = true;
         }
     }
 }
@@ -197,57 +183,79 @@ fn convertPalette(p: *const ColorPalette) GamePalette {
 
 const palette = convertPalette(getThemePalette(.github_dark));
 
-const Position = struct {
-    row: u16,
-    col: u16,
-};
+const TerminalPosition = struct { row: u16, col: u16 };
 
 const UiState = struct {
-    origin: Position,
-    cursor: Position,
+    origin: TerminalPosition,
+    cursor: GridPosition,
     selected: Cell,
 };
 
-fn gptotp(state: UiState, p: Position) Position {
-    return Position{
-        .row = state.origin.row + assets.cell_border + p.row * (assets.cell_rows + assets.cell_border),
-        .col = 1 + state.origin.col + assets.cell_border + p.col * (assets.cell_cols + assets.cell_border),
+const CellState = packed struct(u8) {
+    cursor: bool = false,
+    match: bool = false,
+    conflict: bool = false,
+    is_fixed: bool = false,
+    is_notes: bool = false,
+    _: u3,
+
+    pub fn toColor(state: CellState) TerminalColor {
+        return if (state.cursor) palette.cursor else if (state.conflict and !state.is_fixed) palette.conflict else if (state.match) palette.match else if (state.is_fixed) palette.fixed else if (state.is_notes) palette.note else palette.value;
+    }
+};
+
+fn cellsMatch(a: Cell, b: Cell) bool {
+    const maskA: u9 = switch (a) {
+        .empty => 0,
+        .fixed => |value| 1 << value,
+        .value => |value| 1 << value,
+        .notes => |notes| notes,
+    };
+
+    const maskB: u9 = switch (b) {
+        .empty => 0,
+        .fixed => |value| 1 << value,
+        .value => |value| 1 << value,
+        .notes => |notes| notes,
+    };
+
+    return (maskA & maskB) > 0;
+}
+
+fn gptotp(state: UiState, gp: GridPosition) TerminalPosition {
+    return TerminalPosition{
+        .row = state.origin.row + assets.cell_border + gp.row * (assets.cell_rows + assets.cell_border),
+        .col = 1 + state.origin.col + assets.cell_border + gp.col * (assets.cell_cols + assets.cell_border),
     };
 }
 
-fn getCellColors(state: UiState, cell: Cell, gp: Position) CellColors {
-    const is_selected = state.cursor.row == gp.row and state.cursor.col == gp.col;
-    var c = CellColors{
-        .bg = palette.background,
-        .fg = palette.value,
-    };
-
-    if (is_selected) {
-        c.fg = palette.cursor;
-    } else if (state.selected.value == cell.value) {
-        c.fg = palette.match;
-    } else if (cell.is_fixed) {
-        c.fg = palette.fixed;
-    } else if (cell.value > 0) {
-        c.fg = palette.value;
-    } else {
-        c.fg = palette.note;
-    }
-
-    return c;
+fn drawCursor(terminal: *Terminal, state: UiState) !void {
+    try terminal.setbg(palette.background);
+    try terminal.setfg(palette.cursor);
+    const cp = gptotp(state, state.cursor);
+    try terminal.move(cp.row, cp.col);
+    try terminal.write("╭");
+    try terminal.move(cp.row, cp.col + 6);
+    try terminal.write("╮");
+    try terminal.move(cp.row + 2, cp.col);
+    try terminal.write("╰");
+    try terminal.move(cp.row + 2, cp.col + 6);
+    try terminal.write("╯");
 }
 
-fn drawCell(terminal: *Terminal, state: UiState, cell: Cell, gp: Position) !void {
-    const colors = getCellColors(state, cell, gp);
-    try terminal.setbg(colors.bg);
-    try terminal.setfg(colors.fg);
-
-    if (cell.value == 0) {
-        try drawNotes(terminal, state, cell.notes, gp);
-        return;
+fn drawCell(terminal: *Terminal, ui_state: UiState, state: *GameState, cell: Cell, gp: GridPosition) !void {
+    switch (cell) {
+        .fixed => |value| try drawDigit(terminal, ui_state, state, value, DigitKind.fixed, gp),
+        .empty => try drawDigit(terminal, ui_state, state, 0, DigitKind.user, gp),
+        .value => |value| try drawDigit(terminal, ui_state, state, value, DigitKind.user, gp),
+        .notes => |notes| try drawNotes(terminal, ui_state, state, notes, gp),
     }
+}
 
-    const digit = switch (cell.value) {
+const DigitKind = enum { fixed, user };
+
+fn drawDigit(terminal: *Terminal, ui_state: UiState, state: *GameState, value: core.Value, kind: DigitKind, gp: GridPosition) !void {
+    const digit = switch (value) {
         1 => &assets.one,
         2 => &assets.two,
         3 => &assets.three,
@@ -260,11 +268,18 @@ fn drawCell(terminal: *Terminal, state: UiState, cell: Cell, gp: Position) !void
         else => &assets.empty,
     };
 
-    try drawDigit(terminal, state, digit, gp);
-}
+    const cell_state = CellState{
+        .cursor = gp.row == ui_state.cursor.row and gp.col == ui_state.cursor.col,
+        .match = isMatch(ui_state.selected, value),
+        .conflict = state.hasConflict(value, gp),
+        .is_fixed = kind == .fixed,
+        .is_notes = false,
+        ._ = 0,
+    };
 
-fn drawDigit(terminal: *Terminal, state: UiState, digit: *const assets.Digit, gp: Position) !void {
-    const tp = gptotp(state, gp);
+    try terminal.setfg(cell_state.toColor());
+
+    const tp = gptotp(ui_state, gp);
     for (0..digit.len) |i| {
         const string = digit[i];
         try terminal.move(tp.row + @as(u16, @intCast(i)), tp.col);
@@ -272,18 +287,33 @@ fn drawDigit(terminal: *Terminal, state: UiState, digit: *const assets.Digit, gp
     }
 }
 
-fn drawNotes(terminal: *Terminal, state: UiState, notes: u9, gp: Position) !void {
-    const tp = gptotp(state, gp);
-    const is_selected = state.cursor.row == gp.row and state.cursor.col == gp.col;
+fn drawNotes(terminal: *Terminal, ui_state: UiState, state: *GameState, notes: u9, gp: GridPosition) !void {
+    const tp = gptotp(ui_state, gp);
+
+    var cell_state = CellState{
+        .cursor = gp.row == ui_state.cursor.row and gp.col == ui_state.cursor.col,
+        .is_fixed = false,
+        .is_notes = true,
+        ._ = 0,
+    };
 
     for (0..9) |i| {
         if ((notes >> @as(u4, @intCast(i))) & 1 != 1) continue;
         const row_offset = @as(u16, @intCast(i)) / 3;
         const col_offset = 1 + @as(u16, @intCast(i)) % 3 * 2;
-        const value: u4 = @intCast(i + 1);
-        const fg = if (is_selected) palette.cursor else if (value == state.selected.value) palette.match else palette.note;
-        try terminal.setfg(fg);
+        const value: core.Value = @intCast(i + 1);
+        cell_state.conflict = state.hasConflict(value, gp);
+        cell_state.match = isMatch(ui_state.selected, value);
+        try terminal.setfg(cell_state.toColor());
         try terminal.move(tp.row + row_offset, tp.col + col_offset);
         try terminal.fmtWrite("{d}", .{value});
     }
+}
+
+fn isMatch(selected: Cell, value: core.Value) bool {
+    return switch (selected) {
+        .fixed => |v| v == value,
+        .value => |v| v == value,
+        else => false,
+    };
 }
