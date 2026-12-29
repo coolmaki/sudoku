@@ -19,8 +19,16 @@ const TerminalColor = ui.TerminalColor;
 const Key = ui.Key;
 const Terminal = ui.Terminal;
 
+fn generateSeed(io: std.Io) u64 {
+    var source: std.Random.IoSource = .{ .io = io };
+    const random = source.interface();
+    return random.int(u64);
+}
+
 pub fn main(init: std.process.Init) !void {
     const io = init.io;
+    var args = init.minimal.args.iterate();
+    _ = args.skip(); // skip the program name
 
     var terminal = try Terminal.init(init.gpa);
     defer terminal.deinit();
@@ -32,13 +40,13 @@ pub fn main(init: std.process.Init) !void {
     var loading_task = io.async(drawLoading, .{ io, &terminal, &is_loading });
     defer loading_task.cancel(io) catch {};
 
-    core.generateGame(&state, 69, Difficulty.medium);
+    const seed = if (args.next()) |arg| try std.fmt.parseInt(u64, arg, 10) else generateSeed(init.io);
+    core.generateGame(&state, seed, Difficulty.medium);
 
     is_loading = false;
     try loading_task.await(io);
 
     try terminal.clear();
-    try terminal.writeAll("DONE!");
 
     var input: [32]u8 = undefined;
     var has_update = true;
@@ -62,6 +70,8 @@ pub fn main(init: std.process.Init) !void {
             try terminal.clear();
             try terminal.setbg(palette.background);
             try terminal.setfg(palette.border);
+            try terminal.move(ui_state.origin.row - 1, ui_state.origin.col + 1);
+            try terminal.fmtWrite("seed: {d}", .{seed});
             for (0..assets.grid.len) |i| {
                 try terminal.move(ui_state.origin.row + @as(u16, @intCast(i)), ui_state.origin.col);
                 const string = assets.grid[i];
@@ -172,12 +182,12 @@ fn convertPalette(p: *const ColorPalette) GamePalette {
     return GamePalette{
         .background = .{ .rgb = p.background },
         .border = .{ .rgb = theme.mix(p.background, p.foreground, 45) },
-        .fixed = .{ .rgb = p.bold },
-        .value = .{ .rgb = p.ansi_12 },
+        .fixed = .{ .rgb = theme.mix(p.background, p.foreground, 45) },
+        .value = .{ .rgb = p.bold },
         .note = .{ .rgb = p.foreground },
         .conflict = .{ .rgb = p.ansi_9 },
         .cursor = .{ .rgb = p.ansi_3 },
-        .match = .{ .rgb = p.ansi_2 },
+        .match = .{ .rgb = p.ansi_12 },
     };
 }
 
@@ -200,7 +210,12 @@ const CellState = packed struct(u8) {
     _: u3,
 
     pub fn toColor(state: CellState) TerminalColor {
-        return if (state.cursor) palette.cursor else if (state.conflict and !state.is_fixed) palette.conflict else if (state.match) palette.match else if (state.is_fixed) palette.fixed else if (state.is_notes) palette.note else palette.value;
+        if (state.cursor) return palette.cursor;
+        if (state.conflict and !state.is_fixed) return palette.conflict;
+        if (state.match) return palette.match;
+        if (state.is_fixed) return palette.fixed;
+        if (state.is_notes) return palette.note;
+        return palette.value;
     }
 };
 

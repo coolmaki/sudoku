@@ -29,9 +29,10 @@ pub const Event = union(enum) {
 };
 
 pub const Difficulty = enum(usize) {
-    easy = 45,
-    medium = 60,
-    hard = 70,
+    easy = 40,
+    medium = 50,
+    hard = 60,
+    extreme = 70,
 };
 
 pub const Cell = union(enum) {

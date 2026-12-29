@@ -33,11 +33,13 @@ pub const ColorPalette = struct {
 
 pub const Theme = enum {
     github_dark,
+    monsoon_mesa,
 };
 
 pub fn getThemePalette(theme: Theme) *const ColorPalette {
     return switch (theme) {
         .github_dark => &github_dark,
+        .monsoon_mesa => &monsoon_mesa,
     };
 }
 
@@ -70,6 +72,35 @@ const github_dark = ColorPalette{
     .ansi_13 = hex("#db61a2"),
     .ansi_14 = hex("#2b7489"),
     .ansi_15 = hex("#ffffff"),
+    .link_color = hex("#58a6ff"),
+    .badge_color = hex("#388bfd"),
+};
+
+const monsoon_mesa = ColorPalette{
+    .background = hex("#164b58"),
+    .foreground = hex("#f8f1df"),
+    .bold = hex("#8ee2dc"),
+    .selection_background = hex("#356873"),
+    .selected_text = hex("#fffbed"),
+    .cursor = hex("#f4c96a"),
+    .cursor_text = hex("#164b58"),
+    .cursor_guide = hex("#b3ecff"),
+    .ansi_0 = hex("#d0d8d6"),
+    .ansi_1 = hex("#f7a18d"),
+    .ansi_2 = hex("#98d9ac"),
+    .ansi_3 = hex("#f0d278"),
+    .ansi_4 = hex("#a7d1ef"),
+    .ansi_5 = hex("#dfb1dc"),
+    .ansi_6 = hex("#9ae1de"),
+    .ansi_7 = hex("#f8f1df"),
+    .ansi_8 = hex("#dee4e2"),
+    .ansi_9 = hex("#fbb7a6"),
+    .ansi_10 = hex("#afe3bc"),
+    .ansi_11 = hex("#f7e097"),
+    .ansi_12 = hex("#c0def4"),
+    .ansi_13 = hex("#e9c8e7"),
+    .ansi_14 = hex("#b7ebe7"),
+    .ansi_15 = hex("#fffdf4"),
     .link_color = hex("#58a6ff"),
     .badge_color = hex("#388bfd"),
 };
